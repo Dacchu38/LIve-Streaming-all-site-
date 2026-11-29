@@ -902,7 +902,8 @@ video.mode-cover { object-fit: cover; }
 (function(){
   "use strict";
 
-  var API = "https://raw.githubusercontent.com/doctor-8trange/tekzya9/refs/heads/main/data/primevideoindia.json";
+  // ⬇️ NEW JSON SOURCE
+  var API = "https://raw.githubusercontent.com/srhady/sonyliv_X_prime/refs/heads/main/live.json";
 
   var $overlay  = document.getElementById("overlay");
   var $loadMsg  = document.getElementById("loadMsg");
@@ -917,23 +918,46 @@ video.mode-cover { object-fit: cover; }
   var _all      = [];
   var _tab      = 'all';
 
-  function getId(m)    { return m.titleId || ''; }
+  // ⬇️ HELPERS MAPPED TO NEW SCHEMA
+  function getId(m)    { return m.match_id || m.titleId || ''; }
   function getTitle(m) { return m.title || m.eventTitle || (m.catalogMetadata && m.catalogMetadata.catalog && m.catalogMetadata.catalog.title) || 'Untitled'; }
   function getThumb(m) {
-    if(m.images && m.images.boxArtImageFragments && m.images.boxArtImageFragments.mediaCentralUrl) return m.images.boxArtImageFragments.mediaCentralUrl;
-    if(m.images && m.images.coverImageFragments  && m.images.coverImageFragments.mediaCentralUrl)  return m.images.coverImageFragments.mediaCentralUrl;
-    if(m.catalogMetadata && m.catalogMetadata.images && m.catalogMetadata.images.coverImage)       return m.catalogMetadata.images.coverImage;
+    if (m.cover_image) return m.cover_image;
+    if (m.images && m.images.boxArtImageFragments && m.images.boxArtImageFragments.mediaCentralUrl) return m.images.boxArtImageFragments.mediaCentralUrl;
+    if (m.images && m.images.coverImageFragments  && m.images.coverImageFragments.mediaCentralUrl)  return m.images.coverImageFragments.mediaCentralUrl;
+    if (m.catalogMetadata && m.catalogMetadata.images && m.catalogMetadata.images.coverImage)       return m.catalogMetadata.images.coverImage;
     return "";
   }
-  function getTime(m)  { return (m.liveSchedule && m.liveSchedule.timeBadge) || ''; }
-  function getUrl(m)   {
-    if(m.playback_details && Array.isArray(m.playback_details.playback_url) && m.playback_details.playback_url.length > 0)
+  function getTime(m)  { return m.time || (m.liveSchedule && m.liveSchedule.timeBadge) || ''; }
+
+  // ⬇️ PREFER AKAMAI SERVER (alpha first, then bravo)
+  function getUrl(m) {
+    if (m.stream_url_alpha && m.stream_url_alpha["Akamai Server"]) return m.stream_url_alpha["Akamai Server"];
+    if (m.stream_url_alpha && typeof m.stream_url_alpha === 'object') {
+      var a = Object.values(m.stream_url_alpha)[0];
+      if (a) return a;
+    }
+    if (m.stream_url_bravo && m.stream_url_bravo["Akamai Server"]) return m.stream_url_bravo["Akamai Server"];
+    if (m.stream_url_bravo && typeof m.stream_url_bravo === 'object') {
+      var b = Object.values(m.stream_url_bravo)[0];
+      if (b) return b;
+    }
+    // legacy fallback
+    if (m.playback_details && Array.isArray(m.playback_details.playback_url) && m.playback_details.playback_url.length > 0)
       return m.playback_details.playback_url[0].url || '';
     return "";
   }
+
+  // ⬇️ DRM: supports both legacy array and new single "kid:key" string
   function buildKeys(m) {
     var out = {};
-    if(m.playback_details && Array.isArray(m.playback_details.clearkey_pairs)){
+    // New format: single drm_key string
+    if (m.drm_key && typeof m.drm_key === 'string') {
+      var p = m.drm_key.split(':');
+      if (p.length >= 2 && p[0] && p[1]) out[p[0].trim().toLowerCase()] = p[1].trim().toLowerCase();
+    }
+    // Legacy array
+    if (m.playback_details && Array.isArray(m.playback_details.clearkey_pairs)) {
       m.playback_details.clearkey_pairs.forEach(function(e){
         if(typeof e !== 'string') return;
         var p = e.split(':');
@@ -968,14 +992,27 @@ video.mode-cover { object-fit: cover; }
   function showOverlay(){ if($overlay) $overlay.style.display="flex"; }
   function getChId(){ return new URLSearchParams(location.search).get("id")||""; }
 
+  // ⬇️ LOAD DATA — reads "Matches", sets _live from status
   async function loadData(){
     var r=await fetch(API,{cache:"no-store"});
     if(!r.ok) throw new Error("HTTP "+r.status);
     var d=await r.json();
-    var all=[];
-    if(Array.isArray(d.live))     d.live.forEach(function(m){m._live=true; all.push(m);});
-    if(Array.isArray(d.upcoming)) d.upcoming.forEach(function(m){m._live=false;all.push(m);});
+
+    var raw = [];
+    if (Array.isArray(d.Matches))  raw = raw.concat(d.Matches);
+    if (Array.isArray(d.matches))  raw = raw.concat(d.matches);
+    if (Array.isArray(d.live))     d.live.forEach(function(m){ m._live = true; raw.push(m); });
+    if (Array.isArray(d.upcoming)) d.upcoming.forEach(function(m){ m._live = false; raw.push(m); });
+
+    var all = raw.map(function(m){
+      if (typeof m._live !== 'boolean') {
+        m._live = (String(m.status||"").toUpperCase() === "LIVE") || m.liveliness === "LIVE";
+      }
+      return m;
+    });
+
     all.sort(function(a,b){ return a._live===b._live?0:a._live?-1:1; });
+
     var lc=all.filter(function(m){return m._live;}).length;
     var uc=all.filter(function(m){return !m._live;}).length;
     document.getElementById('cntAll').textContent=all.length;
@@ -1137,14 +1174,14 @@ video.mode-cover { object-fit: cover; }
         setTimeout(async function(){
           try {
             var d = await loadData();
-            var fresh = d.channels.find(function(c){ return c.titleId === m.titleId; });
+            var fresh = d.channels.find(function(c){ return getId(c) === getId(m); });
             if(fresh){
               var newUrl = getUrl(fresh);
               var newKeys = buildKeys(fresh);
               var nowLive = fresh._live;
 
               if(nowLive && newUrl && Object.keys(newKeys).length > 0){
-                console.log('✅ Match went live:', m.titleId);
+                console.log('✅ Match went live:', getId(m));
                 hideOverlay();
                 toast('● Live now!', "live", 4000);
                 m = fresh;
@@ -1208,7 +1245,7 @@ video.mode-cover { object-fit: cover; }
         toast("Reconnecting… ("+retries+" / 5)","warn",0);
         try{
           var d=await loadData();
-          var fresh=d.channels.find(function(c){return c.titleId===m.titleId;});
+          var fresh=d.channels.find(function(c){return getId(c)===getId(m);});
           if(!fresh) throw new Error("missing");
           var fk=buildKeys(fresh),fu=getUrl(fresh);
           if(!Object.keys(fk).length) throw new Error("no_keys");
@@ -1270,7 +1307,7 @@ video.mode-cover { object-fit: cover; }
     catch(_){errMsg("Connection error. Please check your internet.");return;}
     if(!data.channels||!data.channels.length){errMsg("No matches available.");return;}
     if(!id){renderList(data.channels);return;}
-    var m=data.channels.find(function(c){return c.titleId===id;});
+    var m=data.channels.find(function(c){return getId(c)===id;});
     if(!m){errMsg("Match not found.");return;}
     document.title=getTitle(m);
     await startPlayer(m, !m._live);
